@@ -1,0 +1,50 @@
+# Despliegue automático del sitio al servidor de Clouding: en cada push a main se sincronizan
+# los archivos con /var/www/site (usuario "deploy", con una clave limitada a esa carpeta mediante rrsync).
+name: Deploy sitio
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-sitio
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_HOST: 161.22.42.132
+    steps:
+      - name: Comprobar secretos
+        id: check
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "Falta el secreto DEPLOY_SSH_KEY: se omite el despliegue." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - name: Subir al servidor
+        if: steps.check.outputs.ready == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -T 15 -t ed25519 "${DEPLOY_HOST}" > ~/.ssh/known_hosts
+          test -s ~/.ssh/known_hosts
+          # Solo los archivos públicos del sitio (sin .git, .github ni documentación)
+          rsync -rlz --delete --delay-updates --chmod=D755,F644 \
+            --exclude='.git' --exclude='.github' --exclude='README.md' \
+            -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes" \
+            ./ "deploy@${DEPLOY_HOST}:/"
+          echo "Sitio desplegado en https://climagas.online" >> "$GITHUB_STEP_SUMMARY"
